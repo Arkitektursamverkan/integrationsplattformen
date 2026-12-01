@@ -11,9 +11,17 @@ How to set up:
   3. Grant admin consent
   4. Create a client secret
   5. Provide tenant_id, client_id, client_secret to the connector
+
+Writing back (``write``, used by services/aterskrivning.py) updates columns on
+rows that already exist – it never creates or deletes a row. It needs write
+access to the site: ``Sites.Selected`` with the role *write* on that site
+(or ``Sites.ReadWrite.All``). Microsoft Graph can write text, choice, number
+and yes/no columns; hyperlink, lookup and person columns cannot be written
+this way and are skipped with a warning.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -32,6 +40,7 @@ TOKEN_URL = "https://login.microsoftonline.com/{tenant_id}/oauth2/v2.0/token"
 @register_connector
 class SharePointConnector(BaseConnector):
     connector_type = "sharepoint"
+    supports_write = True
 
     async def _get_access_token(self, client: httpx.AsyncClient) -> str:
         """Request an access token using OAuth2 client credentials flow."""
@@ -358,6 +367,186 @@ class SharePointConnector(BaseConnector):
                 cleaned["external_id"] = str(item.get("id", ""))
                 records.append(cleaned)
             return records
+
+    # ── Writing back ─────────────────────────────────────────────────────────
+
+    # The column kinds Graph lets us write through an item's fields.
+    _WRITABLE = ("text", "choice", "number", "boolean")
+    _MAX_CHANGES = 100   # how many changed rows the result lists in full
+    _MAX_VALUE = 300     # … and how much of a value it shows
+
+    @staticmethod
+    def _text(value) -> str:
+        if value is None:
+            return ""
+        return str(value).replace("\r\n", "\n").replace("\r", "\n").strip()
+
+    def _wanted(self, value, column: dict, kind: str):
+        """The value as the column should hold it (ValueError when it cannot)."""
+        if kind == "boolean":
+            if isinstance(value, bool):
+                return value
+            if self._text(value).lower() in ("true", "1", "ja", "yes"):
+                return True
+            if self._text(value).lower() in ("false", "0", "nej", "no", ""):
+                return False
+            raise ValueError(f"{value!r} är inte ja eller nej")
+        if kind == "number":
+            if value is None or self._text(value) == "":
+                return None
+            try:
+                return float(str(value).replace(",", "."))
+            except ValueError:
+                raise ValueError(f"{value!r} är inte ett tal") from None
+        text = self._text(value)
+        if kind == "choice":
+            choices = (column.get("choice") or {}).get("choices") or []
+            if text and text not in choices and not (column.get("choice") or {}).get("allowTextEntry"):
+                raise ValueError(f"värdet {text!r} finns inte bland kolumnens val ({', '.join(choices)})")
+        elif not (column.get("text") or {}).get("allowMultipleLines") and len(text) > 255:
+            raise ValueError(f"texten är {len(text)} tecken; en enradig textkolumn rymmer 255")
+        return text
+
+    def _current(self, value, kind: str):
+        """What the row holds now, in the same form as ``_wanted``."""
+        if kind == "boolean":
+            return bool(value)
+        if kind == "number":
+            try:
+                return None if value is None or value == "" else float(value)
+            except (TypeError, ValueError):
+                return None
+        return self._text(value)
+
+    def _shown(self, value):
+        if isinstance(value, str) and len(value) > self._MAX_VALUE:
+            return value[: self._MAX_VALUE] + "…"
+        return value
+
+    async def _send_fields(self, client: httpx.AsyncClient, url: str, headers: dict, fields: dict) -> None:
+        """PATCH one row's fields; waits and retries when Graph throttles."""
+        for attempt in range(5):
+            resp = await client.patch(url, headers=headers, json=fields)
+            if resp.status_code in (429, 503, 504) and attempt < 4:
+                try:
+                    wait = min(float(resp.headers.get("Retry-After", "")), 60.0)
+                except ValueError:
+                    wait = 2.0 * (attempt + 1)
+                await asyncio.sleep(wait)
+                continue
+            if resp.status_code >= 300:
+                body = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
+                message = (body.get("error") or {}).get("message") or resp.text[:200]
+                if resp.status_code == 403:
+                    message = f"{message} – appen saknar skrivrätt på sajten (Sites.Selected med rollen write)"
+                raise ValueError(f"SharePoint svarade {resp.status_code}: {message}")
+            return
+
+    async def write(self, rows: list[dict], *, dry_run: bool = True) -> dict:
+        """Update the given columns on existing list rows; see BaseConnector.write.
+
+        Only columns named in ``rows`` are touched, only where the value
+        differs from what the row holds, and only on rows that exist."""
+        if self.config.get("mode", "mock") != "api":
+            raise ValueError("Återskrivning kräver en SharePoint-koppling i läget api")
+        site_id = self.config.get("site_id", "").strip()
+        list_id = self.config.get("list_id", "").strip().strip("{}")
+        if not site_id or not list_id:
+            raise ValueError("site_id and list_id are required for API mode")
+
+        result: dict = {
+            "updated": 0, "unchanged": 0, "without_key": 0, "missing": [], "failed": [],
+            "changes": [], "warnings": [],
+        }
+        wanted_columns = sorted({c for row in rows for c in (row.get("fields") or {})})
+        base = f"{GRAPH_BASE}/sites/{site_id}/lists/{list_id}"
+
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            token = await self._get_access_token(client)
+            headers = {"Authorization": f"Bearer {token}"}
+
+            columns: dict[str, dict] = {}
+            url: str | None = f"{base}/columns?$top=200"
+            while url:
+                resp = await client.get(url, headers=headers)
+                resp.raise_for_status()
+                data = resp.json()
+                columns.update({c.get("name", ""): c for c in data.get("value", [])})
+                url = data.get("@odata.nextLink")
+
+            usable: dict[str, str] = {}  # internal column name → kind
+            for name in wanted_columns:
+                column = columns.get(name)
+                if column is None:
+                    result["warnings"].append(f"Kolumnen {name!r} finns inte i listan (ange det interna namnet) – hoppas över")
+                elif column.get("readOnly") or column.get("hidden"):
+                    result["warnings"].append(f"Kolumnen {name!r} är skrivskyddad eller dold – hoppas över")
+                else:
+                    kind = next((k for k in self._WRITABLE if k in column), None)
+                    if kind is None:
+                        result["warnings"].append(
+                            f"Kolumnen {column.get('displayName') or name!r} har en typ som inte går att skriva via "
+                            "Microsoft Graph (t.ex. hyperlänk, uppslag eller person) – hoppas över"
+                        )
+                    else:
+                        usable[name] = kind
+            if not usable:
+                return result
+
+            current: dict[str, dict] = {}
+            select = ",".join(usable)
+            url = f"{base}/items?$expand=fields($select={select})&$select=id&$top=200"
+            while url:
+                resp = await client.get(url, headers=headers)
+                resp.raise_for_status()
+                data = resp.json()
+                for item in data.get("value", []):
+                    current[str(item.get("id", ""))] = item.get("fields") or {}
+                url = data.get("@odata.nextLink")
+
+            changed = 0
+            for row in rows:
+                key = str(row.get("key") or "").strip()
+                label = row.get("label")
+                if not key:
+                    result["without_key"] += 1
+                    continue
+                if key not in current:
+                    result["missing"].append({"key": key, "label": label})
+                    continue
+                try:
+                    diff: dict[str, dict] = {}
+                    send: dict = {}
+                    for name, value in (row.get("fields") or {}).items():
+                        if name not in usable:
+                            continue
+                        kind = usable[name]
+                        try:
+                            new = self._wanted(value, columns[name], kind)
+                        except ValueError as e:
+                            raise ValueError(f"{columns[name].get('displayName') or name}: {e}") from None
+                        old = self._current(current[key].get(name), kind)
+                        if new != old:
+                            diff[name] = {"from": self._shown(old), "to": self._shown(new)}
+                            send[name] = None if new == "" else new
+                    if not diff:
+                        result["unchanged"] += 1
+                        continue
+                    if not dry_run:
+                        await self._send_fields(client, f"{base}/items/{key}/fields", headers, send)
+                except ValueError as e:
+                    result["failed"].append({"key": key, "label": label, "error": str(e)})
+                    continue
+                changed += 1
+                if len(result["changes"]) < self._MAX_CHANGES:
+                    result["changes"].append({"key": key, "label": label, "fields": diff})
+            result["updated"] = changed
+
+        log.info(
+            "sharepoint.write", dry_run=dry_run, updated=result["updated"], unchanged=result["unchanged"],
+            missing=len(result["missing"]), failed=len(result["failed"]),
+        )
+        return result
 
     async def test_connection(self) -> bool:
         mode = self.config.get("mode", "mock")

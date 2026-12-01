@@ -183,6 +183,18 @@ ett schema (hoppas över, loggas `flow.disabled_skipped`). En administratör kan
 ändå köra det för hand (`POST /flows/{id}/execute`), t.ex. för att prova det
 innan det slås på; det loggas (`flow.disabled_manual_run`).
 
+## Återskrivning
+
+Ett flöde med ett `write`-block skriver till ett annat system (`docs/aterskrivning.md`).
+Bara administratörer kan lägga till eller ändra blocket, och det sparas bara
+om målkopplingen finns och kan ta emot skrivning. Skrivningen rör enbart de
+kolumner blocket räknar upp, på rader som redan finns; förvalet är
+förhandsvisning. Målets uppgifter behöver skrivrätt – ge den så snävt som
+möjligt (för SharePoint: `Sites.Selected` med rollen *write* på just den
+sajten, inte `Sites.ReadWrite.All`). Kopplingen *Arkitekturportalen* bär
+portalens tjänstenyckel, som ger mer än läsning där; kopplingen skickar bara
+`GET`, men nyckeln ska behandlas som en administratörsuppgift.
+
 ## Transformstegen
 
 Transformstegen körs i en egen tråd, så att en långsam regex eller mall inte

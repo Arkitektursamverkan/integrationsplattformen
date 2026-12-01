@@ -24,6 +24,7 @@ from app.models.data_record import DataRecordORM
 from app.models.execution_log import ExecutionLogORM
 from app.models.flow import FlowORM
 from app.models.flow_step import FlowStepORM
+from app.services import aterskrivning
 from app.services.crypto_service import decrypt_credentials
 from app.services.transform_engine import apply_operations
 
@@ -225,13 +226,31 @@ async def execute_flow(db: AsyncSession, flow_id: uuid.UUID, trigger_type: str =
 
         # Update execution log
         execution.status = "success"
-        execution.finished_at = datetime.now(timezone.utc)
         execution.records_processed = len(records)
         execution.records_created = created
         execution.records_updated = updated
 
+        # Write the records back to a second connection, when the flow says so
+        # (services/aterskrivning.py). Rows that could not be written make the
+        # run an error – the records above are stored all the same.
+        write_failure = None
+        write_config = aterskrivning.parse(flow.flow_definition)
+        if write_config is not None:
+            outcome = await aterskrivning.run(db, write_config, records)
+            execution.details = {**(execution.details or {}), "write": outcome}
+            if outcome["failed_count"]:
+                write_failure = (
+                    f"Återskrivning till {outcome['target']}: {outcome['failed_count']} rader gick inte att skriva "
+                    f"({outcome['failed'][0]['error']})"
+                )
+                execution.status = "error"
+                execution.error_message = write_failure
+
+        execution.finished_at = datetime.now(timezone.utc)
         await db.commit()
         log.info("flow.execute_done", flow_id=str(flow_id), created=created, updated=updated)
+        if write_failure:
+            await _send_failure_alert(flow_id, trigger_type, write_failure)
 
         # Fire post-execution webhook if configured
         if flow.post_exec_webhook_url:

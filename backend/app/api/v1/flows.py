@@ -14,6 +14,7 @@ from app.models.flow import FlowORM
 from app.models.flow_step import FlowStepORM
 from app.schemas.execution import ExecutionLogRead
 from app.schemas.flow import FlowCreate, FlowRead, FlowSummary, FlowUpdate
+from app.services import aterskrivning
 from app.services.maskering import MASK, maskera_url, är_admin
 
 router = APIRouter()
@@ -44,8 +45,20 @@ async def get_flow(flow_id: uuid.UUID, db: AsyncSession = Depends(get_db), princ
     return _dold_webhook(principal, FlowRead.model_validate(flow))
 
 
+async def _kontrollera_aterskrivning(db: AsyncSession, flow_definition: dict | None) -> None:
+    """Ett flöde med återskrivning sparas bara om blocket går att använda:
+    rätt form, och en målkoppling som finns och kan ta emot skrivning."""
+    try:
+        config = aterskrivning.parse(flow_definition)
+        if config is not None:
+            await aterskrivning.target_connection(db, config)
+    except aterskrivning.OgiltigAterskrivning as e:
+        raise HTTPException(status_code=422, detail=str(e)) from None
+
+
 @router.post("", response_model=FlowRead, status_code=201, dependencies=[Depends(require_admin_key)])
 async def create_flow(body: FlowCreate, db: AsyncSession = Depends(get_db)):
+    await _kontrollera_aterskrivning(db, body.flow_definition)
     flow = FlowORM(
         id=uuid.uuid4(),
         name=body.name,
@@ -93,6 +106,7 @@ async def update_flow(flow_id: uuid.UUID, body: FlowUpdate, db: AsyncSession = D
     if body.enabled is not None:
         flow.enabled = body.enabled
     if body.flow_definition is not None:
+        await _kontrollera_aterskrivning(db, body.flow_definition)
         flow.flow_definition = body.flow_definition
     # En dold adress (…) som skickas tillbaka ändrar inget.
     if body.post_exec_webhook_url is not None and not body.post_exec_webhook_url.endswith("/…") \

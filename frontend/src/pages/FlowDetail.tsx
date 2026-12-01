@@ -28,6 +28,7 @@ import { useDataRecords } from "@/api/data";
 import { useSchedules, useCreateSchedule, useDeleteSchedule, useUpdateSchedule, type Schedule } from "@/api/schedules";
 import { useWebhooks, useCreateWebhook, useDeleteWebhook, type Webhook } from "@/api/webhooks";
 import StatusChip from "@/components/common/StatusChip";
+import WriteBack from "@/components/flow/WriteBack";
 import { useSnackbar } from "notistack";
 import { copyToClipboard } from "@/utils/clipboard";
 
@@ -898,6 +899,15 @@ export default function FlowDetail() {
           )}
         </CardContent>
       </Card>
+
+      {/* ── Write-back ───────────────────────────────────────────────────── */}
+      {Boolean((flow.flow_definition as { write?: unknown } | null)?.write) && (
+        <>
+          <Divider sx={{ my: 3 }} />
+          <Typography variant="h5" gutterBottom>Write-back</Typography>
+          <WriteBack flow={flow} connections={connections} executions={executions?.executions} />
+        </>
+      )}
 
       {/* ── Execution History ────────────────────────────────────────────── */}
       <Divider sx={{ my: 3 }} />

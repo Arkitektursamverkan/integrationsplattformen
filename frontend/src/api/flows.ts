@@ -68,6 +68,7 @@ export interface FlowUpdateArgs {
   description?: string;
   enabled?: boolean;
   post_exec_webhook_url?: string | null;
+  flow_definition?: Record<string, unknown>;
   steps?: FlowStepCreate[];
 }
 
