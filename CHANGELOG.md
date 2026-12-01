@@ -7,6 +7,8 @@ funktioner, en ny korrigering för rättelser.
 
 ## Ej släppt
 
+## 0.15.0 – 2026-12-01
+
 - **Återskrivning: ett flöde kan skriva tillbaka till en SharePoint-lista.** Med ett `write`-block i flödets `flow_definition` skrivs posterna efter körningen till kolumner på rader som redan finns i målkopplingens lista – bara de kolumner som räknas upp, bara där värdet skiljer sig, och aldrig nya eller borttagna rader. Förvalet är förhandsvisning (`mode: preview`): ingenting skrivs, och körningen redovisar vad som skulle ändras; utfallet står på flödets sida under *Write-back*, där en administratör också slår på skarp skrivning. Rader som inte går att skriva gör körningen till ett fel. SharePoint-kopplingen skriver text-, val-, tal- och ja/nej-kolumner och behöver skrivrätt på sajten (`Sites.Selected` med rollen *write*); hyperlänk-, uppslags- och personkolumner går inte att skriva via Microsoft Graph och hoppas över med en varning. Se `docs/aterskrivning.md`. Ingen migrering.
 - **Ny koppling: Arkitekturportalen.** Läser portalens objekt av en typ med deras relationer upplösta till namn (ett fält per slags relation, integrationerna med riktning), markeringen *Kritisk*, objektets fält och en länk till objektets sida – underlaget för återskrivningen. Kan begränsas till de objekt som synkats in från ett visst flöde, och bär då radens id i källan. Läser med portalens API-nyckel och skickar bara `GET`. Sätts upp genom API:t (`connector_type: arkitekturportalen`).
 
