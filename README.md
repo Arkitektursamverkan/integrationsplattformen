@@ -5,6 +5,9 @@ systems – SharePoint lists, Excel files in SharePoint, 2C8 process models, RES
 Arkitekten flowcharts – transforms it in pipelines and serves it to the
 architecture portal, on a schedule or on demand.
 
+A flow can also write back: update columns on existing rows of a SharePoint
+list with what the portal knows – see [docs/aterskrivning.md](docs/aterskrivning.md).
+
 | Part | What |
 |---|---|
 | `backend/` | FastAPI + SQLAlchemy (PostgreSQL), APScheduler with Redis |
