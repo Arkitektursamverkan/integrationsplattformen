@@ -248,7 +248,21 @@ class SharePointConnector(BaseConnector):
             # Match each LookupId field to a column
             lookup_field_map: dict[str, tuple[str, str | None]] = {}
             unmatched_keys: list[str] = []
+            # Graph names the field "<internal column name>LookupId", so the internal
+            # name is the exact match. Guessing from the heading (below) only works
+            # until someone renames the column in SharePoint.
+            by_internal: dict[str, tuple[str, str | None]] = {}
+            for col in columns:
+                display = col.get("displayName") or col.get("name", "")
+                if (col.get("lookup") or {}).get("listId"):
+                    by_internal[col.get("name", "")] = (display, col["lookup"]["listId"])
+                elif col.get("personOrGroup") is not None:
+                    by_internal[col.get("name", "")] = (display, "__user_info__")
+
             for encoded_key in all_lookup_keys:
+                if encoded_key[:-len("LookupId")] in by_internal:
+                    lookup_field_map[encoded_key] = by_internal[encoded_key[:-len("LookupId")]]
+                    continue
                 decoded = self._decode_field_name(encoded_key)
                 base_decoded = decoded[:-len("LookupId")]
                 base_nospace = base_decoded.replace(" ", "").lower()
@@ -338,14 +352,21 @@ class SharePointConnector(BaseConnector):
             for item in all_items:
                 fields = item.get("fields", {})
 
-                # Inject resolved lookup display values before cleaning
+                # Resolve lookup ids to display values. A value matched on the
+                # column's internal name is set directly under the heading after
+                # cleaning; _clean_fields can only pair the two by similar names.
+                fields = dict(fields)
+                resolved_direct: dict[str, str] = {}
                 for encoded_key, (display_name, ref_list_id) in lookup_field_map.items():
                     lookup_id = str(fields.get(encoded_key, ""))
                     if not lookup_id:
                         continue
                     if ref_list_id and ref_list_id in lookup_cache:
                         display_val = lookup_cache[ref_list_id].get(lookup_id)
-                        if display_val:
+                        if display_val and encoded_key[:-len("LookupId")] in by_internal:
+                            resolved_direct[display_name] = display_val
+                            del fields[encoded_key]
+                        elif display_val:
                             fields[f"_resolved_{display_name}"] = display_val
                         elif debug_first:
                             log.warning("sharepoint.lookup_id_not_found",
@@ -362,6 +383,7 @@ class SharePointConnector(BaseConnector):
                     debug_first = False
 
                 cleaned = self._clean_fields(fields)
+                cleaned.update(resolved_direct)
                 for key in empty_record_keys:
                     cleaned.setdefault(key, None)
                 cleaned["external_id"] = str(item.get("id", ""))
