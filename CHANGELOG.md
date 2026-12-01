@@ -7,6 +7,8 @@ funktioner, en ny korrigering för rättelser.
 
 ## Ej släppt
 
+- **SharePoint-kopplingen: en kolumn som bytt rubrik tappar inte längre sitt värde.** Uppslags- och personkolumner paras nu ihop med sina värden på kolumnens interna namn. Tidigare gissades paret utifrån rubriken, så efter ett rubrikbyte i SharePoint hamnade en personkolumn under sitt interna namn i stället för rubriken, och en uppslagskolumn löstes mot användarlistan och fick fel värden.
+
 ## 0.15.0 – 2026-12-01
 
 - **Återskrivning: ett flöde kan skriva tillbaka till en SharePoint-lista.** Med ett `write`-block i flödets `flow_definition` skrivs posterna efter körningen till kolumner på rader som redan finns i målkopplingens lista – bara de kolumner som räknas upp, bara där värdet skiljer sig, och aldrig nya eller borttagna rader. Förvalet är förhandsvisning (`mode: preview`): ingenting skrivs, och körningen redovisar vad som skulle ändras; utfallet står på flödets sida under *Write-back*, där en administratör också slår på skarp skrivning. Rader som inte går att skriva gör körningen till ett fel. SharePoint-kopplingen skriver text-, val-, tal- och ja/nej-kolumner och behöver skrivrätt på sajten (`Sites.Selected` med rollen *write*); hyperlänk-, uppslags- och personkolumner går inte att skriva via Microsoft Graph och hoppas över med en varning. Se `docs/aterskrivning.md`. Ingen migrering.

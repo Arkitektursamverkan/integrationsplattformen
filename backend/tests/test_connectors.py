@@ -104,3 +104,63 @@ class TestTwoCEightConnector:
         assert records["a"]["current_workflow_state"] == "APPROVED"
         assert records["b"]["workflow_state"] == "APPROVED"
         assert records["b"]["current_workflow_state"] == "UNDER_REVISION"
+
+
+class TestSharePointRubrikbyte:
+    """En kolumn som bytt rubrik i SharePoint behåller sitt interna namn."""
+
+    KOLUMNER = [
+        {"name": "Title", "displayName": "Title", "text": {}},
+        # Rubriken har bytts; det interna namnet är det gamla.
+        {"name": "Teknisksystemf_x00f6_rvaltare", "displayName": "Teknisk applikationsförvaltare",
+         "personOrGroup": {}},
+        {"name": "Arbetsgruppsystemf_x00f6_rvaltni", "displayName": "Arbetsgrupp applikationsförvaltning",
+         "lookup": {"listId": "grupper", "columnName": "Title"}},
+        {"name": "Leverant_x00f6_r", "displayName": "Leverantör", "lookup": {"listId": "lev", "columnName": "Title"}},
+    ]
+    RADER = [
+        {"id": "1", "fields": {"Title": "Momentum", "Teknisksystemf_x00f6_rvaltareLookupId": "7",
+                               "Arbetsgruppsystemf_x00f6_rvaltniLookupId": "1", "Leverant_x00f6_rLookupId": "3"}},
+        {"id": "2", "fields": {"Title": "Agresso"}},
+    ]
+    LISTOR = {
+        "User%20Information%20List": {"7": "Anna Andersson", "1": "Fel lista"},
+        "User Information List": {"7": "Anna Andersson", "1": "Fel lista"},
+        "grupper": {"1": "Ekonomisystem"},
+        "lev": {"3": "Aareon"},
+    }
+
+    async def test_värdet_hamnar_under_den_nya_rubriken(self, monkeypatch):
+        import httpx
+
+        from app.connectors import sharepoint as sp
+
+        def graph(request: httpx.Request) -> httpx.Response:
+            väg = request.url.path
+            if "oauth2" in väg:
+                return httpx.Response(200, json={"access_token": "t"})
+            if väg.endswith("/columns"):
+                return httpx.Response(200, json={"value": self.KOLUMNER})
+            if väg.endswith("/lists/l/items"):
+                return httpx.Response(200, json={"value": self.RADER})
+            for lista, rader in self.LISTOR.items():
+                if väg.endswith(f"/lists/{lista}/items"):
+                    return httpx.Response(200, json={"value": [
+                        {"id": i, "fields": {"Title": namn}} for i, namn in rader.items()]})
+            return httpx.Response(404)
+
+        riktig = httpx.AsyncClient
+        monkeypatch.setattr(sp.httpx, "AsyncClient", lambda **k: riktig(transport=httpx.MockTransport(graph)))
+        poster = await sp.SharePointConnector(
+            {"mode": "api", "site_id": "s", "list_id": "l"},
+            {"tenant_id": "t", "client_id": "c", "client_secret": "h"},
+        ).fetch()
+
+        momentum, agresso = poster
+        assert momentum["Teknisk applikationsförvaltare"] == "Anna Andersson"
+        # Uppslaget löses mot sin egen lista, inte mot användarlistan.
+        assert momentum["Arbetsgrupp applikationsförvaltning"] == "Ekonomisystem"
+        assert momentum["Leverantör"] == "Aareon"
+        # Inga rester under det interna namnet.
+        assert not [k for k in momentum if k.lower().startswith(("teknisksystem", "arbetsgruppsystem"))]
+        assert agresso["Teknisk applikationsförvaltare"] is None
