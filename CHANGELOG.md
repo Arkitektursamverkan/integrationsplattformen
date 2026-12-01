@@ -7,6 +7,8 @@ funktioner, en ny korrigering för rättelser.
 
 ## Ej släppt
 
+## 0.15.1 – 2026-12-01
+
 - **SharePoint-kopplingen: en kolumn som bytt rubrik tappar inte längre sitt värde.** Uppslags- och personkolumner paras nu ihop med sina värden på kolumnens interna namn. Tidigare gissades paret utifrån rubriken, så efter ett rubrikbyte i SharePoint hamnade en personkolumn under sitt interna namn i stället för rubriken, och en uppslagskolumn löstes mot användarlistan och fick fel värden.
 
 ## 0.15.0 – 2026-12-01
