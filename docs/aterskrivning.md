@@ -19,8 +19,9 @@ så att den som arbetar där ser samma sak.
   redovisas som saknad.
 - I läget `preview` (förvalet) skrivs ingenting. Körningen redovisar vad som
   skulle ändras, rad för rad.
-- Ett fält som ingen post har hoppas över med en varning – en felstavning ska
-  inte kunna tömma en kolumn.
+- En kolumn vars fält ingen post har hoppas över med en varning – en
+  felstavning ska inte kunna tömma en kolumn. (Matas kolumnen av flera fält
+  räcker det att ett av dem finns.)
 - Varje kolumn bör ha en ägare. En kolumn som skrivs härifrån ska inte
   ändras för hand i listan; nästa körning skriver över den.
 

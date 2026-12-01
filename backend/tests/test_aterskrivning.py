@@ -190,6 +190,14 @@ class TestBlocket:
         }
         assert rader[0]["fields"] == {"Kritisk": "Nej", "Kors_pa": "", "Status2": ""}
 
+    def test_ett_av_flera_fält_räcker(self):
+        block = {**BLOCK, "fields": [{"from": ["RUNS_ON:out:Server", "RUNS_ON:out:ServerService"], "to": "Kors_pa"}]}
+        rader, varningar = aterskrivning.build_rows(
+            ap.build_records(NODER, KOPPLINGAR, node_type="Application"), aterskrivning.parse({"write": block}),
+        )
+        assert varningar == []
+        assert {r["label"]: r["fields"]["Kors_pa"] for r in rader}["Momentum"] == "SRV01"
+
     def test_felstavat_fält_tömmer_inte_kolumnen(self):
         block = {**BLOCK, "fields": [{"from": "SUPORTS:out:Process", "to": "Processer"},
                                      {"from": "name", "to": "Namn"}]}

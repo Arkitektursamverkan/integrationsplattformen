@@ -22,8 +22,9 @@ What it will and will not do:
     row is reported as missing;
   - ``mode: preview`` (the default) writes nothing and reports what would
     change; the result is kept on the run (``details.write``);
-  - a ``from`` field that no record has is skipped with a warning rather than
-    emptying its column – a misspelt field must not blank a list.
+  - a column whose ``from`` field no record has is skipped with a warning
+    rather than emptied – a misspelt field must not blank a list. (Of several
+    fields feeding one column, one existing is enough.)
 
 A value is the record's field as text; several ``from`` fields are joined one
 per line; ``values`` translates (true/false and exact texts). A dotted name
@@ -127,13 +128,15 @@ def build_rows(records: list[dict], config: WriteConfig) -> tuple[list[dict], li
     warnings: list[str] = []
     usable: list[FieldMap] = []
     for fm in config.fields:
-        unknown = [s for s in fm.source if not any(_field(r, s) is not _MISSING for r in records)]
-        if unknown:
-            warnings.append(
-                f"Fältet {', '.join(repr(s) for s in unknown)} finns inte i någon post – kolumnen {fm.to!r} lämnas orörd"
-            )
-        else:
+        # Several fields feeding one column: it is enough that one of them
+        # exists (a kind of relation nobody has drawn yet has no field).
+        known = [s for s in fm.source if any(_field(r, s) is not _MISSING for r in records)]
+        if known:
             usable.append(fm)
+        else:
+            warnings.append(
+                f"Fältet {', '.join(repr(s) for s in fm.source)} finns inte i någon post – kolumnen {fm.to!r} lämnas orörd"
+            )
 
     rows = []
     for record in records:
