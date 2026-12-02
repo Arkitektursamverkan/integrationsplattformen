@@ -57,9 +57,13 @@ förhandsvisning och skarp skrivning.
   flödet; deras `source_item_id` är då radens id i källan (listan).
 - Ligger portalen på en intern adress ska värden stå i
   `CONNECTOR_ALLOWED_HOSTS` (se `docs/sakerhet.md`).
+- `include_unlinked: true` tar också med de objekt som skapats i portalen och
+  som ingen källa har än. De saknar `source_item_id`; en återskrivning med
+  `create` (nedan) ger dem en rad.
 - Nyckeln är portalens tjänstenyckel – portalen har ingen nyckel som bara
-  läser. Den lagras krypterad, och kopplingen skickar aldrig något annat än
-  `GET`.
+  läser. Den lagras krypterad. Läsningen skickar bara `GET`; det enda som
+  skrivs är vilken rad ett objekt fått när återskrivningen skapat den
+  (`POST /nodes/{id}/source`).
 
 Varje post bär `name`, `description`, `is_critical`, `url` (objektets sida i
 portalen), `attributes` (objektets fält) och ett fält per slags relation med
@@ -107,6 +111,29 @@ finns.
 
 Flödets vanliga steg (filter, byt namn …) körs före skrivningen, och flödet
 kan schemaläggas som andra flöden.
+
+### Skapa rader för det som saknar rad
+
+Utan vidare uppdateras bara rader som finns. Med `create` i blocket får en
+post utan rad-id en egen rad:
+
+```json
+"create": {
+  "match": "Title",
+  "defaults": { "TillEA_x002d_portalen_x003f_": "Ja" }
+}
+```
+
+- `match` är den kolumn (bland `fields`) som bär radens namn. Står postens
+  namn redan på en rad som ingen annan post har, tas den raden i stället för
+  att en ny skapas. Heter flera lediga rader så blir det ett fel – ingenting
+  gissas. Hör raden med det namnet redan till en annan post skapas ingen rad.
+- `defaults` är kolumner som sätts när raden skapas och aldrig därefter.
+- Källan får veta vilken rad varje post fick (kopplingen *Arkitekturportalen*
+  knyter objektet till raden), så att nästa körning hittar raden. Kan källan
+  inte ta emot det blir körningen ett fel.
+- Förhandsvisningen redovisar vilka rader som skulle skapas och vilka poster
+  som skulle ta en befintlig rad.
 
 ### 3. Förhandsvisa, läs utfallet, slå på
 

@@ -27,6 +27,8 @@ interface WriteOutcome {
   updated: number;
   unchanged: number;
   without_key: number;
+  created_count?: number;
+  linked_count?: number;
   missing_count: number;
   missing: RowRef[];
   failed_count: number;
@@ -132,6 +134,12 @@ export default function WriteBack({ flow, connections, executions }: {
             </Typography>
             <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap", mb: 1 }}>
               <Chip size="small" color="primary" label={`${outcome.updated} rows ${outcome.mode === "write" ? "updated" : "would change"}`} />
+              {(outcome.created_count ?? 0) > 0 && (
+                <Chip size="small" color="primary" label={`${outcome.created_count} rows ${outcome.mode === "write" ? "created" : "would be created"}`} />
+              )}
+              {(outcome.linked_count ?? 0) > 0 && (
+                <Chip size="small" label={`${outcome.linked_count} tied to an existing row`} />
+              )}
               <Chip size="small" label={`${outcome.unchanged} unchanged`} />
               {outcome.missing_count > 0 && <Chip size="small" color="warning" label={`${outcome.missing_count} rows not found in the target`} />}
               {outcome.without_key > 0 && <Chip size="small" label={`${outcome.without_key} records without a row id`} />}

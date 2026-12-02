@@ -7,6 +7,8 @@ funktioner, en ny korrigering för rättelser.
 
 ## Ej släppt
 
+- **Återskrivningen kan skapa rader.** Med `create` i flödets `write`-block får en post som saknar rad i målet en egen rad, med sina fält och de förval blocket anger (`defaults`). Står postens namn redan på en ledig rad tas den raden i stället – en dubblett skapas aldrig av att någon redan lagt in raden för hand – och heter flera lediga rader så blir det ett fel. Källan får veta vilken rad posten fick: kopplingen *Arkitekturportalen* knyter objektet till raden (kräver Arkitekturportalen 0.42.0), och tar med `include_unlinked: true` också med de objekt som skapats i portalen. Utan `create` är allt som förut: bara rader som finns uppdateras. Se `docs/aterskrivning.md`.
+
 ## 0.16.0 – 2026-12-02
 
 - **Återskrivningen skriver uppslags- och personkolumner.** En SharePoint-kolumn som pekar på en rad i en annan lista eller på en person skrivs nu med namnet: värdet letas upp i listan kolumnen pekar på (för personer sajtens användarlista, på visningsnamn eller e-postadress) och skrivs som radens id. Ett namn som inte finns, eller som flera delar, blir ett fel på den raden – ingenting gissas, och raden lämnas orörd. Förhandsvisningen och körningens redovisning visar namnen. Kolumner som tar flera värden hoppas över med en varning, som hyperlänkkolumner. Se `docs/aterskrivning.md`.

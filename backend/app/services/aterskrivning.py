@@ -66,6 +66,18 @@ class FieldMap(BaseModel):
         return [v] if isinstance(v, str) else v
 
 
+class CreateConfig(BaseModel):
+    """Rows are created for records the target has no row for."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # The target column that holds the row's name. A record whose name already
+    # stands on a row takes that row instead of getting a second one.
+    match: str = Field(min_length=1, max_length=255)
+    # Columns set on a row when it is created, and never after.
+    defaults: dict[str, str] = Field(default_factory=dict, max_length=50)
+
+
 class WriteConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -74,6 +86,8 @@ class WriteConfig(BaseModel):
     key_field: str = Field(default="source_item_id", min_length=1, max_length=255)
     label_field: str = Field(default="name", max_length=255)
     fields: list[FieldMap] = Field(min_length=1, max_length=100)
+    # Absent: existing rows are updated and nothing is ever created.
+    create: CreateConfig | None = None
 
     @field_validator("fields")
     @classmethod
@@ -150,6 +164,7 @@ def build_rows(records: list[dict], config: WriteConfig) -> tuple[list[dict], li
         key = _field(record, config.key_field)
         label = _field(record, config.label_field) if config.label_field else _MISSING
         rows.append({
+            "record_id": str(record.get("external_id") or ""),
             "key": "" if key in (None, _MISSING) else str(key),
             "label": None if label in (None, _MISSING) else str(label),
             "fields": fields,
@@ -171,8 +186,11 @@ async def target_connection(db: AsyncSession, config: WriteConfig) -> Connection
     return connection
 
 
-async def run(db: AsyncSession, config: WriteConfig, records: list[dict]) -> dict:
-    """Write the records to the target (or, in preview, say what would change)."""
+async def run(db: AsyncSession, config: WriteConfig, records: list[dict], source=None) -> dict:
+    """Write the records to the target (or, in preview, say what would change).
+
+    ``source`` is the connector the records came from; when rows are created
+    it is told which row each record got, so the next run finds them."""
     connection = await target_connection(db, config)
     credentials = decrypt_credentials(connection.credentials_encrypted) if connection.credentials_encrypted else {}
     connector = get_connector_class(connection.connector_type)(
@@ -181,8 +199,29 @@ async def run(db: AsyncSession, config: WriteConfig, records: list[dict]) -> dic
     rows, warnings = build_rows(records, config)
     dry_run = config.mode != "write"
     log.info("write.start", target=str(connection.id), rows=len(rows), dry_run=dry_run)
-    outcome = await connector.write(rows, dry_run=dry_run)
+    if config.create is not None:
+        if config.create.match not in {fm.to for fm in config.fields}:
+            raise OgiltigAterskrivning(
+                f"Kolumnen som bär radens namn (write.create.match = {config.create.match!r}) ska vara en av de kolumner som skrivs"
+            )
+        outcome = await connector.write(rows, dry_run=dry_run, create=config.create.model_dump())
+    else:
+        outcome = await connector.write(rows, dry_run=dry_run)
     missing, failed = outcome.get("missing") or [], outcome.get("failed") or []
+    created, linked = outcome.get("created") or [], outcome.get("linked") or []
+    # The source has to know which row a record got, or the next run would
+    # create the row again and the next read would bring it back as a stranger.
+    link_errors: list[str] = []
+    to_link = [x for x in [*created, *linked] if x.get("key")]
+    if to_link and not dry_run:
+        if source is not None and getattr(source, "supports_link", False):
+            try:
+                link_errors = await source.link(to_link)
+            except Exception as e:  # the rows exist: say so rather than fail silently
+                link_errors = [f"Källan kunde inte knyta posterna till sina rader: {e}"]
+        else:
+            link_errors = ["Källan kan inte knyta poster till rader – de skapade raderna är inte knutna"]
+    failed = [*failed, *({"key": "", "label": None, "error": e} for e in link_errors)]
     return {
         "mode": config.mode,
         "target_connection_id": str(connection.id),
@@ -195,6 +234,10 @@ async def run(db: AsyncSession, config: WriteConfig, records: list[dict]) -> dic
         "missing": missing[:_MAX_LISTED],
         "failed_count": len(failed),
         "failed": failed[:_MAX_LISTED],
+        "created_count": len(created),
+        "created": created[:_MAX_LISTED],
+        "linked_count": len(linked),
+        "linked": linked[:_MAX_LISTED],
         "changes": outcome.get("changes") or [],
         "warnings": [*warnings, *(outcome.get("warnings") or [])],
     }

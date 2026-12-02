@@ -185,7 +185,7 @@ class TestBlocket:
         rader, varningar = aterskrivning.build_rows(poster, aterskrivning.parse({"write": BLOCK}))
         assert varningar == []
         assert rader[1] == {
-            "key": "112", "label": "Momentum",
+            "record_id": "a1", "key": "112", "label": "Momentum",
             "fields": {"Kritisk": "Ja", "Kors_pa": "SRV01\nSQL Server", "Status2": "Aktivt"},
         }
         assert rader[0]["fields"] == {"Kritisk": "Nej", "Kors_pa": "", "Status2": ""}
@@ -495,3 +495,154 @@ class TestSkrivningAvReferenser:
         g = referenser({"1": {}})
         ut = await _sp().write(_rad(Grupper="IT"), dry_run=False)
         assert g.patchar == [] and any("flera värden" in v for v in ut["warnings"])
+
+
+# ── Rader skapas för det som saknar rad ──────────────────────────────────────
+
+class _GraphSomSkapar(_Graph):
+    """… och som tar emot nya rader (POST /items)."""
+
+    def __init__(self, rader):
+        super().__init__(rader)
+        self.skapade: list[dict] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path.endswith("/items"):
+            fält = json.loads(request.content)["fields"]
+            nytt = str(100 + len(self.skapade))
+            self.skapade.append(fält)
+            self.rader[nytt] = dict(fält)
+            return httpx.Response(201, json={"id": nytt, "fields": fält})
+        return super().__call__(request)
+
+
+@pytest.fixture
+def skapande(monkeypatch):
+    def sätt(rader):
+        g = _GraphSomSkapar(rader)
+        riktig = httpx.AsyncClient
+        monkeypatch.setattr(sp.httpx, "AsyncClient", lambda **k: riktig(transport=httpx.MockTransport(g)))
+        return g
+    return sätt
+
+
+SKAPA = {"match": "Title", "defaults": {"Kritisk": "Nej", "Kort": "Från portalen"}}
+
+
+def _ny(namn, post="n1", **fält):
+    return {"record_id": post, "key": "", "label": namn, "fields": {"Title": namn, **fält}}
+
+
+class TestSkapaRader:
+    async def test_utan_create_skapas_ingenting(self, skapande):
+        g = skapande({"1": {"Title": "Momentum"}})
+        ut = await _sp().write([_ny("Girot")], dry_run=False)
+        assert g.skapade == [] and ut["without_key"] == 1 and ut["created"] == []
+
+    async def test_post_utan_rad_får_en_rad_med_fält_och_förval(self, skapande):
+        g = skapande({"1": {"Title": "Momentum"}})
+        ut = await _sp().write([_ny("Girot", Kritisk="Ja")], dry_run=False, create=SKAPA)
+        # Postens eget värde går före förvalet.
+        assert g.skapade == [{"Title": "Girot", "Kritisk": "Ja", "Kort": "Från portalen"}]
+        assert ut["created"] == [{"record_id": "n1", "key": "100", "label": "Girot"}]
+        assert ut["failed"] == []
+
+    async def test_förhandsvisningen_skapar_inget_men_säger_vad(self, skapande):
+        g = skapande({})
+        ut = await _sp().write([_ny("Girot")], dry_run=True, create=SKAPA)
+        assert g.skapade == [] and ut["created"] == [{"record_id": "n1", "key": "", "label": "Girot"}]
+
+    async def test_raden_som_redan_bär_namnet_tas_i_stället(self, skapande):
+        g = skapande({"7": {"Title": "girot ", "Kritisk": "Nej"}})
+        ut = await _sp().write([_ny("Girot", Kritisk="Ja")], dry_run=False, create=SKAPA)
+        assert g.skapade == []
+        assert ut["linked"] == [{"record_id": "n1", "key": "7", "label": "Girot"}]
+        # … och uppdateras som vilken rad som helst; förvalen rör den inte.
+        assert g.patchar == [("7", {"Title": "Girot", "Kritisk": "Ja"})]
+
+    async def test_raden_hör_redan_till_en_annan_post(self, skapande):
+        g = skapande({"7": {"Title": "Girot"}})
+        rader = [{"record_id": "a", "key": "7", "label": "Girot", "fields": {"Title": "Girot"}}, _ny("Girot", post="b")]
+        ut = await _sp().write(rader, dry_run=False, create=SKAPA)
+        assert g.skapade == [] and ut["linked"] == [] and ut["created"] == []
+        assert any("hör till en annan post" in v for v in ut["warnings"])
+
+    async def test_flera_lediga_rader_med_samma_namn_gissas_inte(self, skapande):
+        g = skapande({"7": {"Title": "Girot"}, "8": {"Title": "Girot"}})
+        ut = await _sp().write([_ny("Girot")], dry_run=False, create=SKAPA)
+        assert g.skapade == [] and "Flera rader" in ut["failed"][0]["error"]
+
+    async def test_två_nya_poster_med_samma_namn_får_inte_var_sin_rad(self, skapande):
+        g = skapande({})
+        ut = await _sp().write([_ny("Girot", post="a"), _ny("Girot", post="b")], dry_run=False, create=SKAPA)
+        assert len(g.skapade) == 1 and len(ut["created"]) == 1
+
+    async def test_ogiltigt_värde_skapar_ingen_rad(self, skapande):
+        g = skapande({})
+        ut = await _sp().write([_ny("Girot", Kritisk="Kanske")], dry_run=False, create=SKAPA)
+        assert g.skapade == [] and ut["created"] == [] and "Kritisk" in ut["failed"][0]["error"]
+
+
+class _Källa:
+    supports_link = True
+
+    def __init__(self, fel=()):
+        self.knutna: list[dict] = []
+        self.fel = list(fel)
+
+    async def link(self, links):
+        self.knutna.extend(links)
+        return self.fel
+
+
+class TestSkapaGenomFlödet:
+    BLOCK_SKAPA = {"fields": [{"from": "name", "to": "Title"}], "create": {"match": "Title"}}
+
+    async def _kör(self, sessions, skapande, källa, läge="write", block=None):
+        g = skapande({})
+        async with sessions() as s:
+            mål = ConnectionORM(id=uuid.uuid4(), name="Lista", connector_type="sharepoint", auth_type="oauth2",
+                                status="active", config={"mode": "api", "site_id": "s", "list_id": "l"},
+                                credentials_encrypted=encrypt_credentials(
+                                    {"tenant_id": "t", "client_id": "c", "client_secret": "h"}))
+            s.add(mål)
+            await s.commit()
+            config = aterskrivning.parse(
+                {"write": {**(block or self.BLOCK_SKAPA), "connection_id": str(mål.id), "mode": läge}})
+            poster = [{"external_id": "nod-1", "name": "Girot", "source_item_id": ""}]
+            return g, await aterskrivning.run(s, config, poster, source=källa)
+
+    async def test_källan_får_veta_vilken_rad_posten_fick(self, sessions, skapande):
+        källa = _Källa()
+        g, ut = await self._kör(sessions, skapande, källa)
+        assert len(g.skapade) == 1 and ut["created_count"] == 1 and ut["failed_count"] == 0
+        assert källa.knutna == [{"record_id": "nod-1", "key": "100", "label": "Girot"}]
+
+    async def test_förhandsvisningen_knyter_ingenting(self, sessions, skapande):
+        källa = _Källa()
+        _, ut = await self._kör(sessions, skapande, källa, läge="preview")
+        assert källa.knutna == [] and ut["created_count"] == 1
+
+    async def test_misslyckad_knytning_gör_körningen_till_ett_fel(self, sessions, skapande):
+        _, ut = await self._kör(sessions, skapande, _Källa(fel=["Girot: portalen knöt inte objektet"]))
+        assert ut["failed_count"] == 1 and "knöt inte" in ut["failed"][0]["error"]
+
+    async def test_match_ska_vara_en_kolumn_som_skrivs(self, sessions, skapande):
+        block = {"fields": [{"from": "name", "to": "Title"}], "create": {"match": "Annan"}}
+        with pytest.raises(aterskrivning.OgiltigAterskrivning):
+            await self._kör(sessions, skapande, _Källa(), block=block)
+
+
+class TestPortalensObjektUtanKälla:
+    NODER2 = [
+        {"id": "a", "type": "Application", "name": "Synkad", "external_source": "SHAREPOINT", "external_id": "flode:5"},
+        {"id": "b", "type": "Application", "name": "Egen", "external_source": "NONE", "external_id": None},
+        {"id": "c", "type": "Application", "name": "Annat flöde", "external_source": "SHAREPOINT", "external_id": "annat:9"},
+        {"id": "d", "type": "Process", "name": "Process", "external_source": "NONE"},
+    ]
+
+    def test_bara_med_include_unlinked(self):
+        utan = ap.build_records(self.NODER2, [], node_type="Application", source_flow_id="flode")
+        med = ap.build_records(self.NODER2, [], node_type="Application", source_flow_id="flode", include_unlinked=True)
+        assert [r["name"] for r in utan] == ["Synkad"]
+        assert {r["name"]: r["source_item_id"] for r in med} == {"Egen": "", "Synkad": "5"}

@@ -451,10 +451,16 @@ class SharePointConnector(BaseConnector):
             return value[: self._MAX_VALUE] + "…"
         return value
 
-    async def _send_fields(self, client: httpx.AsyncClient, url: str, headers: dict, fields: dict) -> None:
-        """PATCH one row's fields; waits and retries when Graph throttles."""
+    async def _send_fields(
+        self, client: httpx.AsyncClient, url: str, headers: dict, fields: dict, *, new: bool = False,
+    ) -> str:
+        """PATCH one row's fields – or, with ``new``, POST a new row and return
+        its id. Waits and retries when Graph throttles."""
         for attempt in range(5):
-            resp = await client.patch(url, headers=headers, json=fields)
+            if new:
+                resp = await client.post(url, headers=headers, json={"fields": fields})
+            else:
+                resp = await client.patch(url, headers=headers, json=fields)
             if resp.status_code in (429, 503, 504) and attempt < 4:
                 try:
                     wait = min(float(resp.headers.get("Retry-After", "")), 60.0)
@@ -468,7 +474,8 @@ class SharePointConnector(BaseConnector):
                 if resp.status_code == 403:
                     message = f"{message} – appen saknar skrivrätt på sajten (Sites.Selected med rollen write)"
                 raise ValueError(f"SharePoint svarade {resp.status_code}: {message}")
-            return
+            return str(resp.json().get("id", "")) if new else ""
+        return ""
 
     async def _reference_ids(
         self, client: httpx.AsyncClient, headers: dict, site_id: str, column: dict, kind: str,
@@ -505,11 +512,13 @@ class SharePointConnector(BaseConnector):
             url = data.get("@odata.nextLink")
         return names, shown_as
 
-    async def write(self, rows: list[dict], *, dry_run: bool = True) -> dict:
+    async def write(self, rows: list[dict], *, dry_run: bool = True, create: dict | None = None) -> dict:
         """Update the given columns on existing list rows; see BaseConnector.write.
 
         Only columns named in ``rows`` are touched, only where the value
-        differs from what the row holds, and only on rows that exist."""
+        differs from what the row holds, and only on rows that exist. With
+        ``create`` a row without key gets a row of its own – or takes the one
+        that already bears its name."""
         if self.config.get("mode", "mock") != "api":
             raise ValueError("Återskrivning kräver en SharePoint-koppling i läget api")
         site_id = self.config.get("site_id", "").strip()
@@ -519,9 +528,11 @@ class SharePointConnector(BaseConnector):
 
         result: dict = {
             "updated": 0, "unchanged": 0, "without_key": 0, "missing": [], "failed": [],
-            "changes": [], "warnings": [],
+            "changes": [], "warnings": [], "created": [], "linked": [],
         }
-        wanted_columns = sorted({c for row in rows for c in (row.get("fields") or {})})
+        defaults: dict = dict((create or {}).get("defaults") or {})
+        match = str((create or {}).get("match") or "")
+        wanted_columns = sorted({c for row in rows for c in (row.get("fields") or {})} | set(defaults))
         base = f"{GRAPH_BASE}/sites/{site_id}/lists/{list_id}"
 
         async with httpx.AsyncClient(timeout=60.0) as client:
@@ -594,51 +605,101 @@ class SharePointConnector(BaseConnector):
                     current[str(item.get("id", ""))] = item.get("fields") or {}
                 url = data.get("@odata.nextLink")
 
+            def plan(fields: dict, held: dict) -> tuple[dict, dict]:
+                """(what differs, what to send) for one row against what it holds."""
+                diff: dict[str, dict] = {}
+                send: dict = {}
+                for name, value in fields.items():
+                    if name not in usable:
+                        continue
+                    kind = usable[name]
+                    shown = columns[name].get("displayName") or name
+                    if kind in self._REFERENCES:
+                        text = self._text(value)
+                        ids = references[name].get(text.casefold(), []) if text else []
+                        many = "användare" if kind == "personOrGroup" else "rader"
+                        if text and not ids:
+                            one = "användare" if kind == "personOrGroup" else "rad"
+                            raise ValueError(f"{shown}: {text!r} finns inte som {one} i listan kolumnen pekar på")
+                        old_id = self._text(held.get(field_of[name]))
+                        if len(ids) > 1 and old_id not in ids:
+                            raise ValueError(f"{shown}: {text!r} finns som flera {many} – går inte att avgöra vilken")
+                        new_id = old_id if old_id in ids else (ids[0] if ids else "")
+                        if new_id != old_id:
+                            diff[name] = {"from": self._shown(shown_as[name].get(old_id, old_id)), "to": text}
+                            send[field_of[name]] = int(new_id) if new_id else None
+                        continue
+                    try:
+                        new = self._wanted(value, columns[name], kind)
+                    except ValueError as e:
+                        raise ValueError(f"{shown}: {e}") from None
+                    old = self._current(held.get(name), kind)
+                    if new != old:
+                        diff[name] = {"from": self._shown(old), "to": self._shown(new)}
+                        send[name] = None if new == "" else new
+                return diff, send
+
+            # Rows by name, for the records that have no row yet: a record
+            # whose name already stands on a free row takes that row.
+            taken = {str(row.get("key") or "").strip() for row in rows} - {""}
+            by_name: dict[str, list[str]] = {}
+            if create and match in usable:
+                for item_id, held in current.items():
+                    name = self._text(held.get(match)).casefold()
+                    if name:
+                        by_name.setdefault(name, []).append(item_id)
+            elif create:
+                result["warnings"].append(
+                    f"Kolumnen som bär radens namn ({match!r}) går inte att läsa – inga rader skapas"
+                )
+
             changed = 0
             for row in rows:
                 key = str(row.get("key") or "").strip()
                 label = row.get("label")
+                fields = row.get("fields") or {}
+                record_id = str(row.get("record_id") or "")
+                is_new = False
                 if not key:
-                    result["without_key"] += 1
-                    continue
-                if key not in current:
+                    name = self._text(fields.get(match)).casefold() if create and match in usable else ""
+                    if not name:
+                        result["without_key"] += 1
+                        continue
+                    same = by_name.get(name, [])
+                    free = [i for i in same if i not in taken]
+                    if len(free) > 1:
+                        result["failed"].append({"key": "", "label": label, "error": (
+                            f"Flera rader heter {self._text(fields.get(match))!r} (rad {', '.join(free)}) – "
+                            "går inte att avgöra vilken som är objektets"
+                        )})
+                        continue
+                    if same and not free:
+                        # The name belongs to a row another record already has.
+                        result["without_key"] += 1
+                        result["warnings"].append(
+                            f"{label}: raden {same[0]} heter redan så och hör till en annan post – ingen ny rad skapas"
+                        )
+                        continue
+                    if free:
+                        key = free[0]
+                        taken.add(key)
+                        result["linked"].append({"record_id": record_id, "key": key, "label": label})
+                    else:
+                        is_new = True
+                elif key not in current:
                     result["missing"].append({"key": key, "label": label})
                     continue
                 try:
-                    diff: dict[str, dict] = {}
-                    send: dict = {}
-                    for name, value in (row.get("fields") or {}).items():
-                        if name not in usable:
-                            continue
-                        kind = usable[name]
-                        if kind in self._REFERENCES:
-                            text = self._text(value)
-                            ids = references[name].get(text.casefold(), []) if text else []
-                            what = "användare" if kind == "personOrGroup" else "rad"
-                            if text and not ids:
-                                raise ValueError(
-                                    f"{columns[name].get('displayName') or name}: {text!r} finns inte som {what} "
-                                    "i listan kolumnen pekar på"
-                                )
-                            old_id = self._text(current[key].get(field_of[name]))
-                            if len(ids) > 1 and old_id not in ids:
-                                raise ValueError(
-                                    f"{columns[name].get('displayName') or name}: {text!r} finns som flera "
-                                    f"{'användare' if kind == 'personOrGroup' else 'rader'} – går inte att avgöra vilken"
-                                )
-                            new_id = old_id if old_id in ids else (ids[0] if ids else "")
-                            if new_id != old_id:
-                                diff[name] = {"from": self._shown(shown_as[name].get(old_id, old_id)), "to": text}
-                                send[field_of[name]] = int(new_id) if new_id else None
-                            continue
-                        try:
-                            new = self._wanted(value, columns[name], kind)
-                        except ValueError as e:
-                            raise ValueError(f"{columns[name].get('displayName') or name}: {e}") from None
-                        old = self._current(current[key].get(name), kind)
-                        if new != old:
-                            diff[name] = {"from": self._shown(old), "to": self._shown(new)}
-                            send[name] = None if new == "" else new
+                    if is_new:
+                        diff, send = plan({**defaults, **fields}, {})
+                        if not dry_run:
+                            key = await self._send_fields(client, f"{base}/items", headers, send, new=True)
+                            current[key] = {}
+                            taken.add(key)
+                            by_name.setdefault(self._text(fields.get(match)).casefold(), []).append(key)
+                        result["created"].append({"record_id": record_id, "key": key, "label": label})
+                        continue
+                    diff, send = plan(fields, current[key])
                     if not diff:
                         result["unchanged"] += 1
                         continue
@@ -654,7 +715,7 @@ class SharePointConnector(BaseConnector):
 
         log.info(
             "sharepoint.write", dry_run=dry_run, updated=result["updated"], unchanged=result["unchanged"],
-            missing=len(result["missing"]), failed=len(result["failed"]),
+            missing=len(result["missing"]), failed=len(result["failed"]), created=len(result["created"]),
         )
         return result
 
