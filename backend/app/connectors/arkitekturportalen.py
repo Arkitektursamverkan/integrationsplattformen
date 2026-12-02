@@ -28,7 +28,9 @@ also empties the column it was written to.
 
 The portal is read with its API key (X-API-Key). The key is the portal's
 service key — the portal has no read-only key — and is stored encrypted like
-other credentials. This connector only ever sends GET.
+other credentials. Reading sends only GET. The one thing written is ``link``:
+when the write-back created a row for an object the portal had made itself,
+the portal is told the row's id (POST /nodes/{id}/source).
 """
 from __future__ import annotations
 
@@ -77,14 +79,25 @@ def _sorted(names: set[str]) -> str:
 
 def build_records(
     nodes: list[dict], edges: list[dict], *, node_type: str, source_flow_id: str = "", public_url: str = "",
+    include_unlinked: bool = False,
 ) -> list[dict]:
-    """The records for the objects of ``node_type``, relations resolved to names."""
+    """The records for the objects of ``node_type``, relations resolved to names.
+
+    With ``source_flow_id`` only the objects synced in from that flow – and,
+    with ``include_unlinked``, also the objects created in the portal that no
+    source has yet (they carry no ``source_item_id``: the write-back can then
+    give them a row)."""
     by_id = {str(n["id"]): n for n in nodes}
     prefix = f"{source_flow_id}:" if source_flow_id else ""
-    chosen = [
-        n for n in nodes
-        if n.get("type") == node_type and (not prefix or str(n.get("external_id") or "").startswith(prefix))
-    ]
+
+    def wanted(n: dict) -> bool:
+        if n.get("type") != node_type or n.get("archived"):
+            return False
+        if not prefix or str(n.get("external_id") or "").startswith(prefix):
+            return True
+        return include_unlinked and str(n.get("external_source") or "NONE") == "NONE"
+
+    chosen = [n for n in nodes if wanted(n)]
     chosen_ids = {str(n["id"]) for n in chosen}
 
     relations: dict[str, dict[str, set[str]]] = {i: {} for i in chosen_ids}
@@ -112,7 +125,7 @@ def build_records(
     records = []
     for n in chosen:
         nid = str(n["id"])
-        source_external_id = str(n.get("external_id") or "")
+        source_external_id = str(n.get("external_id") or "") if str(n.get("external_source") or "NONE") != "NONE" else ""
         record = {
             "external_id": nid,
             "name": n.get("name"),
@@ -191,9 +204,46 @@ class ArkitekturportalenConnector(BaseConnector):
             nodes, edges, node_type=node_type,
             source_flow_id=str(self.config.get("source_flow_id") or "").strip(),
             public_url=self._public_url(),
+            include_unlinked=bool(self.config.get("include_unlinked")),
         )
         log.info("arkitekturportalen.fetched", node_type=node_type, records=len(records))
         return records
+
+    supports_link = True
+
+    async def link(self, links: list[dict]) -> list[str]:
+        """Tell the portal which row in the source list each object got.
+
+        The portal ties the object to the flow that reads the list
+        (``source_flow_id``), so the next sync recognises the row as this
+        object instead of bringing it in as a new one."""
+        flow_id = str(self.config.get("source_flow_id") or "").strip()
+        if not flow_id:
+            return ["Kopplingen saknar source_flow_id – objekten går inte att knyta till sina rader"]
+        errors: list[str] = []
+        async with natverk.klient(timeout=60.0) as client:
+            for link in links:
+                try:
+                    resp = await client.post(
+                        f"{self._api()}/nodes/{link['record_id']}/source",
+                        headers=self._headers(), json={"flow_id": flow_id, "item_id": str(link["key"])},
+                    )
+                except natverk.SpärradAdress:
+                    raise
+                except Exception as e:
+                    errors.append(f"{link.get('label')}: portalen svarar inte ({e})")
+                    continue
+                if resp.status_code != 200:
+                    detail = ""
+                    try:
+                        detail = str(resp.json().get("detail") or "")
+                    except Exception:
+                        pass
+                    errors.append(
+                        f"{link.get('label')}: portalen knöt inte objektet till rad {link['key']} "
+                        f"({resp.status_code}{': ' + detail if detail else ''})"
+                    )
+        return errors
 
     async def test_connection(self) -> bool:
         # Let the error text reach the administrator (like the SharePoint connector).
@@ -211,5 +261,6 @@ class ArkitekturportalenConnector(BaseConnector):
                 "public_url": {"type": "string", "description": "The address people open the portal at (for links). Default: the API address' origin."},
                 "node_type": {"type": "string", "enum": list(NODE_TYPES), "description": "The object type to read"},
                 "source_flow_id": {"type": "string", "description": "Only objects synced in from this flow here in the platform (their source_item_id is then the row's id in that source)"},
+                "include_unlinked": {"type": "boolean", "description": "Also the objects created in the portal that no source has yet – for a write-back that creates their rows"},
             },
         }

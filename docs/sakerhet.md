@@ -192,8 +192,9 @@ kolumner blocket räknar upp, på rader som redan finns; förvalet är
 förhandsvisning. Målets uppgifter behöver skrivrätt – ge den så snävt som
 möjligt (för SharePoint: `Sites.Selected` med rollen *write* på just den
 sajten, inte `Sites.ReadWrite.All`). Kopplingen *Arkitekturportalen* bär
-portalens tjänstenyckel, som ger mer än läsning där; kopplingen skickar bara
-`GET`, men nyckeln ska behandlas som en administratörsuppgift.
+portalens tjänstenyckel, som ger mer än läsning där; kopplingen läser med
+`GET` och skriver bara vilken rad ett objekt fått när återskrivningen skapat
+den, men nyckeln ska behandlas som en administratörsuppgift.
 
 ## Transformstegen
 

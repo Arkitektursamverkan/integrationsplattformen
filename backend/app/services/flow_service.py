@@ -236,7 +236,7 @@ async def execute_flow(db: AsyncSession, flow_id: uuid.UUID, trigger_type: str =
         write_failure = None
         write_config = aterskrivning.parse(flow.flow_definition)
         if write_config is not None:
-            outcome = await aterskrivning.run(db, write_config, records)
+            outcome = await aterskrivning.run(db, write_config, records, source=connector)
             execution.details = {**(execution.details or {}), "write": outcome}
             if outcome["failed_count"]:
                 write_failure = (
