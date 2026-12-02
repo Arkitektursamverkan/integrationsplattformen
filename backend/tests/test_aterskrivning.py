@@ -404,3 +404,94 @@ class TestFlödet:
         block = {"write": {"connection_id": str(mål_id), "mode": "write", "fields": [{"from": "name", "to": "Title"}]}}
         r = await client.put(f"/api/v1/flows/{flow_id}", json={"flow_definition": block}, headers=ADMIN)
         assert r.status_code == 200 and r.json()["flow_definition"]["write"]["mode"] == "write"
+
+
+# ── Uppslags- och personkolumner ─────────────────────────────────────────────
+
+REFERENSKOLUMNER = [
+    {"name": "Title", "displayName": "Title", "text": {}},
+    {"name": "System_x00e4_gare", "displayName": "Applikationsägare", "personOrGroup": {"chooseFromType": "peopleOnly"}},
+    {"name": "Avdelning", "displayName": "Avdelning/enhet", "lookup": {"listId": "avd", "columnName": "Title"}},
+    {"name": "Grupper", "displayName": "Handläggare", "lookup": {"listId": "avd", "columnName": "Title",
+                                                                 "allowMultipleValues": True}},
+]
+ANVÄNDARE = {"7": {"Title": "Anna Andersson", "EMail": "anna@example.org"},
+             "8": {"Title": "Bo Berg", "EMail": "bo@example.org"},
+             "9": {"Title": "Bo Berg", "EMail": "bo.berg@example.org"}}
+AVDELNINGAR = {"1": {"Title": "Ekonomi"}, "2": {"Title": "IT"}}
+
+
+class _GraphMedReferenser(_Graph):
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        väg = request.url.path
+        for lista, rader in (("User%20Information%20List", ANVÄNDARE), ("User Information List", ANVÄNDARE),
+                             ("avd", AVDELNINGAR)):
+            if väg.endswith(f"/lists/{lista}/items"):
+                return httpx.Response(200, json={"value": [{"id": i, "fields": f} for i, f in rader.items()]})
+        if väg.endswith("/columns"):
+            return httpx.Response(200, json={"value": REFERENSKOLUMNER})
+        return super().__call__(request)
+
+
+@pytest.fixture
+def referenser(monkeypatch):
+    def sätt(rader):
+        g = _GraphMedReferenser(rader)
+        riktig = httpx.AsyncClient
+        monkeypatch.setattr(sp.httpx, "AsyncClient", lambda **k: riktig(transport=httpx.MockTransport(g)))
+        return g
+    return sätt
+
+
+def _rad(nyckel="1", **fält):
+    return [{"key": nyckel, "label": "Momentum", "fields": fält}]
+
+
+class TestSkrivningAvReferenser:
+    async def test_person_och_uppslag_skrivs_som_id(self, referenser):
+        g = referenser({"1": {"System_x00e4_gareLookupId": "8", "AvdelningLookupId": "1"}})
+        ut = await _sp().write(_rad(System_x00e4_gare="Anna Andersson", Avdelning="it"), dry_run=False)
+        assert g.patchar == [("1", {"System_x00e4_gareLookupId": 7, "AvdelningLookupId": 2})]
+        assert ut["updated"] == 1 and ut["failed"] == []
+        # Ändringen redovisas med namn, inte id.
+        assert ut["changes"][0]["fields"] == {
+            "System_x00e4_gare": {"from": "Bo Berg", "to": "Anna Andersson"},
+            "Avdelning": {"from": "Ekonomi", "to": "it"},
+        }
+
+    async def test_samma_person_och_avdelning_ändrar_inget(self, referenser):
+        g = referenser({"1": {"System_x00e4_gareLookupId": "7", "AvdelningLookupId": 2}})
+        ut = await _sp().write(_rad(System_x00e4_gare="Anna Andersson", Avdelning="IT"), dry_run=False)
+        assert g.patchar == [] and ut["unchanged"] == 1
+
+    async def test_e_postadressen_går_lika_bra_som_namnet(self, referenser):
+        g = referenser({"1": {}})
+        await _sp().write(_rad(System_x00e4_gare="anna@example.org"), dry_run=False)
+        assert g.patchar == [("1", {"System_x00e4_gareLookupId": 7})]
+
+    async def test_tomt_värde_tömmer_kolumnen(self, referenser):
+        g = referenser({"1": {"System_x00e4_gareLookupId": "7"}})
+        await _sp().write(_rad(System_x00e4_gare=""), dry_run=False)
+        assert g.patchar == [("1", {"System_x00e4_gareLookupId": None})]
+
+    async def test_okänd_person_skrivs_inte_och_redovisas(self, referenser):
+        g = referenser({"1": {"System_x00e4_gareLookupId": "7", "AvdelningLookupId": "1"}})
+        ut = await _sp().write(_rad(System_x00e4_gare="Cecilia Okänd", Avdelning="IT"), dry_run=False)
+        # Hela raden lämnas orörd – inte en halv ändring.
+        assert g.patchar == [] and ut["updated"] == 0
+        assert "Cecilia Okänd" in ut["failed"][0]["error"] and "Applikationsägare" in ut["failed"][0]["error"]
+
+    async def test_två_med_samma_namn_gissas_inte(self, referenser):
+        g = referenser({"1": {"System_x00e4_gareLookupId": "7"}})
+        ut = await _sp().write(_rad(System_x00e4_gare="Bo Berg"), dry_run=False)
+        assert g.patchar == [] and "flera" in ut["failed"][0]["error"]
+
+    async def test_den_som_redan_står_där_behålls_bland_namnar(self, referenser):
+        g = referenser({"1": {"System_x00e4_gareLookupId": "9"}})
+        ut = await _sp().write(_rad(System_x00e4_gare="Bo Berg"), dry_run=False)
+        assert g.patchar == [] and ut["unchanged"] == 1
+
+    async def test_kolumn_med_flera_värden_hoppas_över(self, referenser):
+        g = referenser({"1": {}})
+        ut = await _sp().write(_rad(Grupper="IT"), dry_run=False)
+        assert g.patchar == [] and any("flera värden" in v for v in ut["warnings"])

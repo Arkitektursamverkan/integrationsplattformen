@@ -15,15 +15,17 @@ How to set up:
 Writing back (``write``, used by services/aterskrivning.py) updates columns on
 rows that already exist – it never creates or deletes a row. It needs write
 access to the site: ``Sites.Selected`` with the role *write* on that site
-(or ``Sites.ReadWrite.All``). Microsoft Graph can write text, choice, number
-and yes/no columns; hyperlink, lookup and person columns cannot be written
-this way and are skipped with a warning.
+(or ``Sites.ReadWrite.All``). Text, choice, number and yes/no columns are
+written with their value; lookup and person columns by name, resolved to the
+id of the row or user they point at. Hyperlink columns cannot be written
+through Microsoft Graph and are skipped with a warning.
 """
 from __future__ import annotations
 
 import asyncio
 import json
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 import structlog
@@ -394,6 +396,10 @@ class SharePointConnector(BaseConnector):
 
     # The column kinds Graph lets us write through an item's fields.
     _WRITABLE = ("text", "choice", "number", "boolean")
+    # … and the ones written as the id of what they point at: a row in another
+    # list, or a person in the site's user list. One value only.
+    _REFERENCES = ("lookup", "personOrGroup")
+    _USER_LIST = "User Information List"
     _MAX_CHANGES = 100   # how many changed rows the result lists in full
     _MAX_VALUE = 300     # … and how much of a value it shows
 
@@ -464,6 +470,41 @@ class SharePointConnector(BaseConnector):
                 raise ValueError(f"SharePoint svarade {resp.status_code}: {message}")
             return
 
+    async def _reference_ids(
+        self, client: httpx.AsyncClient, headers: dict, site_id: str, column: dict, kind: str,
+    ) -> tuple[dict[str, list[str]], dict[str, str]]:
+        """What a lookup or person column can point at: name → ids, and id → name.
+
+        A person goes by display name or e-mail; a lookup by the column it
+        shows. Names are matched without regard to case. Several rows may
+        share a name – the caller refuses to guess."""
+        if kind == "personOrGroup":
+            ref_list, shown = quote(self._USER_LIST), ["Title", "EMail"]
+        else:
+            lookup = column.get("lookup") or {}
+            ref_list, shown = lookup.get("listId", ""), [lookup.get("columnName") or "Title"]
+        names: dict[str, list[str]] = {}
+        shown_as: dict[str, str] = {}
+        url: str | None = (
+            f"{GRAPH_BASE}/sites/{site_id}/lists/{ref_list}/items"
+            f"?$expand=fields($select={','.join(shown)})&$select=id&$top=500"
+        )
+        while url:
+            resp = await client.get(url, headers=headers)
+            if resp.status_code >= 300:
+                raise ValueError(
+                    f"listan som kolumnen {column.get('displayName')!r} pekar på gick inte att läsa ({resp.status_code})"
+                )
+            data = resp.json()
+            for item in data.get("value", []):
+                fields = item.get("fields") or {}
+                item_id = str(item.get("id", ""))
+                shown_as[item_id] = self._text(fields.get(shown[0]))
+                for name in {self._text(fields.get(f)).casefold() for f in shown} - {""}:
+                    names.setdefault(name, []).append(item_id)
+            url = data.get("@odata.nextLink")
+        return names, shown_as
+
     async def write(self, rows: list[dict], *, dry_run: bool = True) -> dict:
         """Update the given columns on existing list rows; see BaseConnector.write.
 
@@ -504,19 +545,46 @@ class SharePointConnector(BaseConnector):
                 elif column.get("readOnly") or column.get("hidden"):
                     result["warnings"].append(f"Kolumnen {name!r} är skrivskyddad eller dold – hoppas över")
                 else:
-                    kind = next((k for k in self._WRITABLE if k in column), None)
+                    kind = next((k for k in (*self._WRITABLE, *self._REFERENCES) if k in column), None)
+                    many = (
+                        (column.get("lookup") or {}).get("allowMultipleValues")
+                        or (column.get("personOrGroup") or {}).get("allowMultipleSelection")
+                    )
                     if kind is None:
                         result["warnings"].append(
                             f"Kolumnen {column.get('displayName') or name!r} har en typ som inte går att skriva via "
-                            "Microsoft Graph (t.ex. hyperlänk, uppslag eller person) – hoppas över"
+                            "Microsoft Graph (t.ex. hyperlänk) – hoppas över"
+                        )
+                    elif kind in self._REFERENCES and many:
+                        result["warnings"].append(
+                            f"Kolumnen {column.get('displayName') or name!r} tar flera värden – hoppas över"
                         )
                     else:
                         usable[name] = kind
             if not usable:
                 return result
 
+            # What a lookup or person column can point at: name → ids, and back.
+            references: dict[str, dict[str, list[str]]] = {}
+            shown_as: dict[str, dict[str, str]] = {}
+            for name, kind in list(usable.items()):
+                if kind not in self._REFERENCES:
+                    continue
+                try:
+                    references[name], shown_as[name] = await self._reference_ids(
+                        client, headers, site_id, columns[name], kind,
+                    )
+                except ValueError as e:
+                    result["warnings"].append(f"{str(e)[:1].upper()}{str(e)[1:]} – hoppas över")
+                    del usable[name]
+            if not usable:
+                return result
+
+            # A reference column's value is read and written as <name>LookupId.
+            field_of = {n: f"{n}LookupId" if k in self._REFERENCES else n for n, k in usable.items()}
+
             current: dict[str, dict] = {}
-            select = ",".join(usable)
+            select = ",".join(field_of.values())
             url = f"{base}/items?$expand=fields($select={select})&$select=id&$top=200"
             while url:
                 resp = await client.get(url, headers=headers)
@@ -543,6 +611,26 @@ class SharePointConnector(BaseConnector):
                         if name not in usable:
                             continue
                         kind = usable[name]
+                        if kind in self._REFERENCES:
+                            text = self._text(value)
+                            ids = references[name].get(text.casefold(), []) if text else []
+                            what = "användare" if kind == "personOrGroup" else "rad"
+                            if text and not ids:
+                                raise ValueError(
+                                    f"{columns[name].get('displayName') or name}: {text!r} finns inte som {what} "
+                                    "i listan kolumnen pekar på"
+                                )
+                            old_id = self._text(current[key].get(field_of[name]))
+                            if len(ids) > 1 and old_id not in ids:
+                                raise ValueError(
+                                    f"{columns[name].get('displayName') or name}: {text!r} finns som flera "
+                                    f"{'användare' if kind == 'personOrGroup' else 'rader'} – går inte att avgöra vilken"
+                                )
+                            new_id = old_id if old_id in ids else (ids[0] if ids else "")
+                            if new_id != old_id:
+                                diff[name] = {"from": self._shown(shown_as[name].get(old_id, old_id)), "to": text}
+                                send[field_of[name]] = int(new_id) if new_id else None
+                            continue
                         try:
                             new = self._wanted(value, columns[name], kind)
                         except ValueError as e:
