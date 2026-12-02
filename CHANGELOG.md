@@ -7,6 +7,8 @@ funktioner, en ny korrigering för rättelser.
 
 ## Ej släppt
 
+- **Återskrivningen skriver uppslags- och personkolumner.** En SharePoint-kolumn som pekar på en rad i en annan lista eller på en person skrivs nu med namnet: värdet letas upp i listan kolumnen pekar på (för personer sajtens användarlista, på visningsnamn eller e-postadress) och skrivs som radens id. Ett namn som inte finns, eller som flera delar, blir ett fel på den raden – ingenting gissas, och raden lämnas orörd. Förhandsvisningen och körningens redovisning visar namnen. Kolumner som tar flera värden hoppas över med en varning, som hyperlänkkolumner. Se `docs/aterskrivning.md`.
+
 ## 0.15.1 – 2026-12-01
 
 - **SharePoint-kopplingen: en kolumn som bytt rubrik tappar inte längre sitt värde.** Uppslags- och personkolumner paras nu ihop med sina värden på kolumnens interna namn. Tidigare gissades paret utifrån rubriken, så efter ett rubrikbyte i SharePoint hamnade en personkolumn under sitt interna namn i stället för rubriken, och en uppslagskolumn löstes mot användarlistan och fick fel värden.

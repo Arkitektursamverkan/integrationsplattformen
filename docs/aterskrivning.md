@@ -123,10 +123,17 @@ Rader som inte gick att skriva gör körningen till ett fel (och ger larm om
 
 - App-registreringen behöver skrivrätt på sajten: `Sites.Selected` med rollen
   *write* på den sajten (eller `Sites.ReadWrite.All`).
-- Microsoft Graph kan skriva kolumner av typen text (en eller flera rader),
-  val, tal och ja/nej. **Hyperlänk-, uppslags- och personkolumner går inte
-  att skriva** den vägen; de hoppas över med en varning. En länk skrivs
-  därför till en vanlig textkolumn.
+- Kolumner av typen text (en eller flera rader), val, tal och ja/nej skrivs
+  med sitt värde.
+- **Uppslags- och personkolumner** skrivs med namnet: en uppslagskolumn med
+  värdet i den kolumn den visar (oftast Rubrik), en personkolumn med
+  personens visningsnamn eller e-postadress. Namnet letas upp i listan
+  kolumnen pekar på – för personer sajtens användarlista, där den finns som
+  någon gång haft åtkomst till sajten – utan hänsyn till stora och små
+  bokstäver. Ett namn som inte finns, eller som flera delar, blir ett fel på
+  den raden: ingenting gissas. En kolumn som tar flera värden hoppas över.
+- **Hyperlänkkolumner går inte att skriva** via Microsoft Graph; de hoppas
+  över med en varning. En länk skrivs därför till en vanlig textkolumn.
 - Ett värde som inte finns bland en valkolumns alternativ, eller en text
   över 255 tecken till en enradig kolumn, blir ett fel på den raden.
 - Listans egna versioner och "Ändrad av" visar app-registreringen som den
