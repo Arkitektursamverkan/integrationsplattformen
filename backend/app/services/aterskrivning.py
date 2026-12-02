@@ -59,6 +59,12 @@ class FieldMap(BaseModel):
     source: list[str] = Field(alias="from", min_length=1, max_length=10)
     to: str = Field(min_length=1, max_length=255)
     values: dict[str, str] | None = None
+    # The column belongs to the TARGET: it is written only for a record that
+    # says the field was changed at the source of the records (its
+    # ``changed_fields``), and when a row is created. Without it the column
+    # is the records' to own, and is written whenever it differs – which
+    # would undo every edit made in the target itself.
+    only_changed: bool = False
 
     @field_validator("source", mode="before")
     @classmethod
@@ -155,13 +161,17 @@ def build_rows(records: list[dict], config: WriteConfig) -> tuple[list[dict], li
     rows = []
     for record in records:
         fields: dict = {}
+        key = _field(record, config.key_field)
+        is_new = key in (None, _MISSING, "")
+        changed = record.get("changed_fields") or []
         for fm in usable:
+            if fm.only_changed and not is_new and not any(s in changed for s in fm.source):
+                continue  # the target's own value stands
             if len(fm.source) == 1:
                 fields[fm.to] = _as_text(_field(record, fm.source[0]), fm.values)
             else:
                 parts = [str(_as_text(_field(record, s), fm.values)) for s in fm.source]
                 fields[fm.to] = "\n".join(p for p in parts if p.strip())
-        key = _field(record, config.key_field)
         label = _field(record, config.label_field) if config.label_field else _MISSING
         rows.append({
             "record_id": str(record.get("external_id") or ""),

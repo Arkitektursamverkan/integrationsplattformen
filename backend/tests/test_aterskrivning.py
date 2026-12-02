@@ -646,3 +646,37 @@ class TestPortalensObjektUtanKälla:
         med = ap.build_records(self.NODER2, [], node_type="Application", source_flow_id="flode", include_unlinked=True)
         assert [r["name"] for r in utan] == ["Synkad"]
         assert {r["name"]: r["source_item_id"] for r in med} == {"Egen": "", "Synkad": "5"}
+
+
+# ── Bara det som ändrats vid källan skrivs ───────────────────────────────────
+
+class TestBaraDetÄndrade:
+    FÄLT = {"fields": [
+        {"from": "name", "to": "Title", "only_changed": True},
+        {"from": "attributes.leverantör", "to": "Leverantor", "only_changed": True},
+        {"from": "is_critical", "to": "Kritisk", "values": {"true": "Ja", "false": "Nej"}},
+    ], "connection_id": str(uuid.uuid4())}
+
+    def _rader(self, **post):
+        poster = [{"external_id": "n1", "source_item_id": "7", "name": "Excel", "is_critical": False,
+                   "attributes": {"leverantör": "Microsoft"}, "changed_fields": [], **post}]
+        return aterskrivning.build_rows(poster, aterskrivning.parse({"write": self.FÄLT}))[0][0]["fields"]
+
+    def test_REGRESSION_ett_namn_som_bytts_i_listan_skrivs_inte_tillbaka(self):
+        # Raden döptes om till "Microsoft Excel" i listan; portalen har kvar
+        # "Excel" tills nästa inläsning. Förut skrevs "Excel" tillbaka.
+        assert self._rader() == {"Kritisk": "Nej"}
+
+    def test_det_som_ändrats_i_portalen_skrivs(self):
+        assert self._rader(changed_fields=["attributes.leverantör"]) == {"Leverantor": "Microsoft", "Kritisk": "Nej"}
+        assert self._rader(changed_fields=["name"]) == {"Title": "Excel", "Kritisk": "Nej"}
+
+    def test_en_ny_rad_får_alla_fält(self):
+        assert self._rader(source_item_id="") == {"Title": "Excel", "Leverantor": "Microsoft", "Kritisk": "Nej"}
+
+    def test_portalens_ändrade_fält_följer_med_posten(self):
+        noder = [{"id": "a", "type": "Application", "name": "Excel", "external_source": "SHAREPOINT",
+                  "external_id": "f:7", "attributes": {},
+                  "local_changes": {"name": {"at": "x"}, "attr:leverantör": {"at": "x"}}}]
+        post = ap.build_records(noder, [], node_type="Application")[0]
+        assert post["changed_fields"] == ["attributes.leverantör", "name"]

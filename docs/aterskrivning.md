@@ -106,6 +106,12 @@ finns.
 - `from` är ett fält i posten, eller flera som slås ihop med ett per rad.
   Ett namn med punkt läser inuti ett fält: `attributes.status`.
 - `values` översätter värden – `true`/`false` och exakta texter.
+- `only_changed: true` på ett fält säger att kolumnen är MÅLETS: den skrivs
+  bara för en post som säger att fältet ändrats vid källan (postens
+  `changed_fields`; kopplingen *Arkitekturportalen* fyller den med de fält som
+  ändrats i portalen och ännu inte finns i listan) och när en rad skapas.
+  Utan den äger posterna kolumnen, och den skrivs så fort den skiljer sig –
+  använd det bara för kolumner som ingen fyller i för hand i målet.
 - `key_field` är fältet som bär radens id i målet (förval `source_item_id`).
 - `mode`: `preview` eller `write`.
 
