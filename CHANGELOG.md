@@ -7,6 +7,8 @@ funktioner, en ny korrigering för rättelser.
 
 ## Ej släppt
 
+- **Rättat: återskrivningen skrev över ändringar gjorda i målet.** Ett fält i flödets `write`-block skrevs så fort postens värde skilde sig från radens – också när det var raden som ändrats, i listan, och källan ännu inte hunnit läsa in ändringen. Ett namnbyte i SharePoint-listan skrevs då tillbaka till det gamla namnet vid nästa körning. Ett fält kan nu märkas `only_changed: true`: kolumnen skrivs bara för en post som säger att fältet ändrats vid källan (`changed_fields`, som kopplingen *Arkitekturportalen* fyller med de fält som ändrats i portalen och ännu inte finns i listan) och när en rad skapas. Kolumner som bara källan fyller (relationer, markeringar) skrivs som förut.
+
 ## 0.17.0 – 2026-12-02
 
 - **Återskrivningen kan skapa rader.** Med `create` i flödets `write`-block får en post som saknar rad i målet en egen rad, med sina fält och de förval blocket anger (`defaults`). Står postens namn redan på en ledig rad tas den raden i stället – en dubblett skapas aldrig av att någon redan lagt in raden för hand – och heter flera lediga rader så blir det ett fel. Källan får veta vilken rad posten fick: kopplingen *Arkitekturportalen* knyter objektet till raden (kräver Arkitekturportalen 0.41.0), och tar med `include_unlinked: true` också med de objekt som skapats i portalen. Utan `create` är allt som förut: bara rader som finns uppdateras. Se `docs/aterskrivning.md`.

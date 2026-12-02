@@ -15,6 +15,9 @@ One record per object of the chosen type:
   is_critical        true/false
   url                the object's page in the portal
   attributes         the object's fields, as they are in the portal
+  changed_fields     the fields edited in the portal that the source does not
+                     have yet ("name", "attributes.<key>") – what a write-back
+                     with ``only_changed`` writes
   <relations>        one field per kind of relation, the other objects' names
                      one per line, sorted:
                        ``SUPPORTS:out:Process``   objects this one points at
@@ -137,6 +140,13 @@ def build_records(
             "is_critical": bool(n.get("is_critical")),
             "url": f"{public_url}{_PAGE.get(node_type, '')}?id={nid}" if public_url else "",
             "attributes": n.get("attributes") or {},
+            # The fields edited in the portal that the source does not have
+            # yet (the portal's local_changes), named as a write-back's
+            # ``from`` names them: "name", "description", "attributes.<key>".
+            "changed_fields": sorted(
+                f"attributes.{k[5:]}" if k.startswith("attr:") else k
+                for k in (n.get("local_changes") or {})
+            ),
         }
         for key in sorted(keys):
             record[key] = _sorted(relations[nid].get(key, set()))
