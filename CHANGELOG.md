@@ -7,6 +7,8 @@ funktioner, en ny korrigering för rättelser.
 
 ## Ej släppt
 
+## 0.17.1 – 2026-12-02
+
 - **Rättat: återskrivningen skrev över ändringar gjorda i målet.** Ett fält i flödets `write`-block skrevs så fort postens värde skilde sig från radens – också när det var raden som ändrats, i listan, och källan ännu inte hunnit läsa in ändringen. Ett namnbyte i SharePoint-listan skrevs då tillbaka till det gamla namnet vid nästa körning. Ett fält kan nu märkas `only_changed: true`: kolumnen skrivs bara för en post som säger att fältet ändrats vid källan (`changed_fields`, som kopplingen *Arkitekturportalen* fyller med de fält som ändrats i portalen och ännu inte finns i listan) och när en rad skapas. Kolumner som bara källan fyller (relationer, markeringar) skrivs som förut.
 
 ## 0.17.0 – 2026-12-02
