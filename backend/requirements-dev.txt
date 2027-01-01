@@ -14,5 +14,5 @@
 # Models that use JSONB/UUID need real PostgreSQL; those tests need a
 # throwaway postgres container rather than SQLite.
 pytest==9.2.0
-pytest-asyncio==1.4.1
+pytest-asyncio==1.5.0
 aiosqlite==0.22.1
